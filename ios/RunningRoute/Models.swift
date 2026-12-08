@@ -86,12 +86,6 @@ extension TrackPoint {
     }
 }
 
-extension [TrackPoint] {
-    var meters: Double {
-        zip(self, dropFirst()).reduce(0) { $0 + $1.0.location.distance(from: $1.1.location) }
-    }
-}
-
 /// Sums climbs, ignoring wiggles under `threshold` ft so GPS altitude noise doesn't inflate it.
 func elevationGain(_ feet: [Double], threshold: Double = 6) -> Double {
     guard var low = feet.first else { return 0 }

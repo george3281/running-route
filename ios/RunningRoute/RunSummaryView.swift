@@ -28,7 +28,7 @@ struct RunSummaryView: View {
             StatsRow(stats: [
                 Stat(label: "Distance", value: miles.formatted(.number.precision(.fractionLength(2))), unit: "mi"),
                 Stat(label: "Time", value: clock(seconds), unit: "elapsed"),
-                Stat(label: "Avg pace", value: clock(miles > 0.05 ? seconds / miles : nil), unit: "min / mi"),
+                Stat(label: "Avg pace", value: clock(tracker.averagePace(at: .now)), unit: "min / mi"),
             ])
 
             Button(action: onDone) {

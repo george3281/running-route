@@ -30,11 +30,6 @@ struct LiveRunView: View {
         }
     }
 
-    // On the way to the start, arriving there isn't the finish.
-    private func instruction(_ step: Step) -> String {
-        tracker.isHeadingToStart && step.turn == .arrive ? "Head to" : step.turn.instruction
-    }
-
     private var running: some View {
         VStack(spacing: 0) {
             ScreenTitle(tracker.route.name.isEmpty ? "Your route" : tracker.route.name)
@@ -48,11 +43,8 @@ struct LiveRunView: View {
                     .font(.system(size: 64))
                     .monospacedDigit()
                     .padding(.top, 8)
-                Text(instruction(step)).font(.title2.weight(.medium))
+                Text(step.turn.instruction).font(.title2.weight(.medium))
                 Text(step.turn == .arrive ? step.road : "onto \(step.road)").foregroundStyle(.secondary)
-            } else if tracker.isHeadingToStart {
-                ProgressView().controlSize(.large)
-                Text("Getting directions to the start").font(.title2.weight(.medium)).padding(.top, 8)
             } else {
                 Image(systemName: "flag.checkered")
                     .font(.system(size: 150, weight: .regular))
@@ -69,7 +61,7 @@ struct LiveRunView: View {
                             Image(systemName: step.turn.symbol).frame(width: 24)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(step.road).font(.body.weight(.medium))
-                                Text(instruction(step)).font(.caption).foregroundStyle(.secondary)
+                                Text(step.turn.instruction).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Text(feet(step.distanceFt)).monospacedDigit()
@@ -83,7 +75,7 @@ struct LiveRunView: View {
 
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 StatsRow(stats: [
-                    Stat(label: "Pace", value: clock(tracker.currentPace), unit: "min / mi"),
+                    Stat(label: "Avg pace", value: clock(tracker.averagePace(at: context.date)), unit: "min / mi"),
                     Stat(label: "Elapsed", value: clock(tracker.elapsed(at: context.date)), unit: "min"),
                 ], fillsWidth: true)
             }

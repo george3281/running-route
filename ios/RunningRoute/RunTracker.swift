@@ -7,7 +7,6 @@ final class RunTracker {
     let route: Route
     private(set) var track: [TrackPoint] = []
     private(set) var feetToNextStep: Double?  // along the route; nil while you're off it
-    var isHeadingToStart: Bool { progress.isHeadingToStart }
     private(set) var isFinished = false
     private(set) var traveledMeters = 0.0
     private var endedAt: Date?
@@ -17,21 +16,14 @@ final class RunTracker {
     private var updates: Task<Void, Never>?
 
     private var progress: RouteProgress
-    private var traveledAtJoin = 0.0  // ground covered getting to the route doesn't count toward finishing it
-    // Walking directions from where you were to the route's start, while you're heading there.
-    private var approach: (route: Route, progress: RouteProgress)?
-    private var lastApproachRequest = Date.distantPast
 
     init(route: Route) {
         self.route = route
         progress = RouteProgress(route: route)
     }
 
-    // The turns being followed: the way to the start while heading there, then the route's own.
-    private var steps: [Step] { isHeadingToStart ? approach?.route.steps ?? [] : route.steps }
-    private var stepIndex: Int { isHeadingToStart ? approach?.progress.stepIndex ?? 0 : progress.stepIndex }
-    var currentStep: Step? { steps.indices.contains(stepIndex) ? steps[stepIndex] : nil }
-    var upcomingSteps: ArraySlice<Step> { steps.dropFirst(stepIndex + 1).prefix(2) }
+    var currentStep: Step? { route.steps.indices.contains(progress.stepIndex) ? route.steps[progress.stepIndex] : nil }
+    var upcomingSteps: ArraySlice<Step> { route.steps.dropFirst(progress.stepIndex + 1).prefix(2) }
 
     func start() {
         startedAt = .now
@@ -50,17 +42,11 @@ final class RunTracker {
         (endedAt ?? now).timeIntervalSince(startedAt)  // freezes once the run ends
     }
 
-    /// Pace over roughly the last 20 seconds, so it reflects how fast you're going right now.
-    var currentPace: Double? {
-        guard let last = track.last else { return nil }
-        let recent = track.filter { last.t.timeIntervalSince($0.t) <= 20 }
-        guard let first = recent.first else { return nil }
-        let seconds = last.t.timeIntervalSince(first.t)
-        let meters = recent.meters
-        guard seconds >= 8, meters > 5 else { return nil }
-        return seconds / meters * metersPerMile
+    /// Seconds per mile over the whole run so far; nil until there's enough distance to mean anything.
+    func averagePace(at now: Date) -> Double? {
+        let miles = traveledMeters / metersPerMile
+        return miles > 0.05 ? elapsed(at: now) / miles : nil
     }
-
 
     func stop() {
         if endedAt == nil { endedAt = .now }
@@ -82,39 +68,9 @@ final class RunTracker {
         }
         track.append(TrackPoint(lat: location.coordinate.latitude, lng: location.coordinate.longitude,
                                 eleFt: location.altitude * feetPerMeter, t: location.timestamp))
-        let wasOnRoute = progress.joinedAt != nil
         progress.update(location)
-        if !wasOnRoute, progress.joinedAt != nil {
-            traveledAtJoin = traveledMeters
-            approach = nil
-        }
-        if progress.isHeadingToStart {
-            followApproach(location)
-        } else {
-            feetToNextStep = progress.metersToNextStep.map { $0 * feetPerMeter }
-            finishIfDone(location)
-        }
-    }
-
-    /// Follows walking directions to the route's start, asking Apple again if you go another way.
-    /// Apple limits how often directions can be requested, so at most one request every 15 seconds.
-    private func followApproach(_ location: CLLocation) {
-        approach?.progress.update(location)
-        if let p = approach?.progress, p.isOffRoute || p.isHeadingToStart { approach = nil }  // left the directions
-        feetToNextStep = approach?.progress.metersToNextStep.map { $0 * feetPerMeter }
-        guard approach == nil, Date.now.timeIntervalSince(lastApproachRequest) > 15,
-              let start = route.path.first else { return }
-        lastApproachRequest = .now
-        Task {
-            let way = await walkingDirections(through: [location.coordinate, start.coordinate], finish: "Start of the route")
-            guard progress.isHeadingToStart, !way.path.isEmpty else { return }
-            let r = Route(name: "", distanceMi: way.meters / metersPerMile, elevationGainFt: nil,
-                          path: way.path, waypoints: [], steps: way.steps)
-            var p = RouteProgress(route: r)
-            if let here = track.last { p.update(here.location) }
-            approach = (r, p)
-            feetToNextStep = p.metersToNextStep.map { $0 * feetPerMeter }
-        }
+        feetToNextStep = progress.metersToNextStep.map { $0 * feetPerMeter }
+        finishIfDone(location)
     }
 
     /// Stops tracking once you're back at the end of the route. You must have actually covered
@@ -122,12 +78,10 @@ final class RunTracker {
     /// (in case a turn was missed by cutting a corner). Requiring both means one bad GPS fix near
     /// the start (which is also the end) can't finish the run early.
     private func finishIfDone(_ location: CLLocation) {
-        guard let end = route.path.last, let joinedAt = progress.joinedAt else { return }
+        guard let end = route.path.last else { return }
         let nearEnd = location.distance(from: CLLocation(latitude: end.lat, longitude: end.lng)) < 30
         let passedAllTurns = !route.steps.isEmpty && currentStep == nil
-        // Measured from where you joined the route, so starting midway can still finish.
-        let remaining = progress.totalMeters - joinedAt
-        let coveredMost = traveledMeters - traveledAtJoin >= remaining * 0.75
+        let coveredMost = traveledMeters >= progress.totalMeters * 0.75
         if coveredMost && (passedAllTurns || nearEnd) {
             isFinished = true
             stop()
@@ -135,13 +89,12 @@ final class RunTracker {
     }
 }
 
-/// Where you are along the route, in meters from its start.
+/// Where you are along the route, in meters from its start. Runs begin at the start (the route
+/// is planned from your location), so it starts at 0.
 /// ponytail: no rerouting mid-run; off the route, it waits for you to come back.
 struct RouteProgress {
     private(set) var meters = 0.0
-    private(set) var joinedAt: Double?  // where on the route this run began (0 unless you started midway)
     private(set) var isOffRoute = false
-    private(set) var isHeadingToStart = false  // began off the route, so it only joins at the start
     private(set) var stepIndex = 0
     private let path: [CLLocation]
     private let pathMeters: [Double]  // distance along the route up to each path point
@@ -184,25 +137,11 @@ struct RouteProgress {
 
     /// Measured along the route, so it can't grow while you move forward.
     var metersToNextStep: Double? {
-        guard joinedAt != nil, !isOffRoute, stepMeters.indices.contains(stepIndex) else { return nil }
+        guard !isOffRoute, stepMeters.indices.contains(stepIndex) else { return nil }
         return max(0, stepMeters[stepIndex] - meters)
     }
 
     mutating func update(_ location: CLLocation) {
-        guard let start = path.first else { return }
-        if joinedAt == nil {
-            // At the start, begin at the beginning (on a loop the start is also the end, and matching
-            // the end would mean "already finished"). Already on the route: join there, as if you'd run
-            // it from the start. Anywhere else: head to the start, and join only once you reach it.
-            if location.distance(from: start) <= 50 {
-                join(at: 0, location)
-            } else if !isHeadingToStart, let match = resync(location) {
-                join(at: match, location)
-            } else {
-                isHeadingToStart = true
-                return
-            }
-        }
         // Only look a little way ahead, so where the route crosses or retraces itself you don't jump
         // to the wrong section. Allow for ground covered while there was no good fix.
         let reach = Self.lookAhead + (lastMatch.map { location.distance(from: $0) } ?? 0)
@@ -217,12 +156,6 @@ struct RouteProgress {
             }
         }
         stepIndex = stepMeters.firstIndex { $0 > meters + Self.turnReached } ?? stepMeters.count
-    }
-
-    private mutating func join(at m: Double, _ location: CLLocation) {
-        joinedAt = m
-        isHeadingToStart = false
-        onRoute(at: m, location)
     }
 
     private mutating func onRoute(at m: Double, _ location: CLLocation) {
